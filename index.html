@@ -130,6 +130,12 @@ textarea { min-height: 150px; resize: vertical; }
 .manage .icon { font-size: 20px; color: var(--ink-2); }
 .manage .icon:disabled { opacity: .3; }
 .preview { font-size: 15px; margin-top: 12px; }
+.assigns { margin: 10px 0; padding: 12px; background: var(--wash); border-radius: 4px; display: grid; gap: 12px; }
+.assign { display: grid; gap: 4px; overflow-wrap: anywhere; }
+[aria-invalid=true] { border-color: var(--danger); }
+.preview summary { min-height: 44px; display: flex; align-items: center; color: var(--ink-2); cursor: pointer; text-decoration: underline; }
+.preview .btn { margin-top: 8px; }
+.undo { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); display: grid; gap: 8px; justify-items: start; }
 .preview ul { padding-left: 18px; margin: 4px 0 8px; }
 
 dialog { margin: auto auto 0; width: 100%; max-width: 520px; max-height: 88dvh; overflow: auto; border: 0; border-radius: 10px 10px 0 0; background: var(--surface); color: var(--ink); padding: 20px 16px calc(env(safe-area-inset-bottom) + 16px); }
@@ -139,10 +145,11 @@ dialog label { display: grid; gap: 4px; font-size: 15px; color: var(--ink-2); }
 dialog .text, dialog textarea { background: var(--field); color: var(--ink); font-size: 16px; }
 dialog textarea { min-height: 72px; }
 .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-dialog .pick { display: flex; align-items: center; gap: 12px; min-height: 44px; color: var(--ink); font-size: 16px; }
+dialog .pick { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; color: var(--ink); font-size: 16px; }
 .pick input { width: 22px; height: 22px; accent-color: var(--accent); flex: none; }
 .error { color: var(--danger); font-size: 15px; }
 .foot { display: flex; gap: 8px; flex-wrap: wrap; }
+.foot.sticky { position: sticky; bottom: calc(-1 * (env(safe-area-inset-bottom) + 16px)); background: var(--surface); padding: 12px 0 calc(env(safe-area-inset-bottom) + 16px); margin-bottom: calc(-1 * (env(safe-area-inset-bottom) + 16px)); }
 .foot .danger { margin-left: auto; }
 
 nav { position: fixed; inset: auto 0 0; background: var(--surface); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); z-index: 1; }
@@ -208,6 +215,7 @@ function upgrade(s) {
   }
   for (const ex of s.exercises) {
     if (typeof ex.note !== 'string') ex.note = DEFAULTS.note;
+    ex.aliases = Array.isArray(ex.aliases) ? ex.aliases.filter(a => a && typeof a.name === 'string') : []; // Schreibweisen aus Notizen
     if (!(Number.isInteger(ex.min) && Number.isInteger(ex.max) && ex.min >= 1 && ex.max >= ex.min)) { ex.min = DEFAULTS.min; ex.max = DEFAULTS.max; }
     if (!(Number.isFinite(ex.step) && ex.step > 0)) ex.step = DEFAULTS.step;
   }
@@ -522,17 +530,18 @@ function exerciseCard(ex, onProgress) {
 }
 
 /* ---------- Bearbeiten ---------- */
-function sheet(title, fields, onSave, onDelete) {
+function sheet(title, fields, onSave, onDelete, { yes = 'Speichern', no = 'Abbrechen', long = false } = {}) {
   const error = h('p', { class: 'error', role: 'alert', hidden: true });
   const dlg = h('dialog', { 'aria-label': title, onclose: () => dlg.remove() }, h('form', { onsubmit: e => {
     e.preventDefault();
     const problem = onSave();
+    if (problem === false) return;
     if (problem) { error.textContent = problem; error.hidden = false; return; }
     save(); dlg.close(); render();
   } }, h('h2', {}, title), fields, error,
-    h('div', { class: 'foot' },
-      h('button', { type: 'submit', class: 'btn primary' }, 'Speichern'),
-      h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, 'Abbrechen'),
+    h('div', { class: long ? 'foot sticky' : 'foot' },
+      h('button', { type: 'submit', class: 'btn primary' }, yes),
+      h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, no),
       onDelete && h('button', { type: 'button', class: 'link danger', onclick: () => { if (onDelete()) { save(); dlg.close(); render(); } } }, 'Löschen'))));
   document.body.append(dlg);
   dlg.showModal();
@@ -567,12 +576,57 @@ function exerciseSheet(ex) {
   }, () => {
     const n = historyOf(ex.id).length;
     if (!confirm(`„${ex.name}“ löschen?${n ? ` Damit gehen auch die Werte aus ${n} Trainings verloren.` : ''}`)) return false;
-    state.exercises = state.exercises.filter(e => e !== ex);
-    state.plans.forEach(p => { p.exIds = p.exIds.filter(id => id !== ex.id); });
+    dropExercises([ex]);
     state.sessions.forEach(s => { s.entries = s.entries.filter(e => e.exId !== ex.id); });
     state.sessions = state.sessions.filter(s => s.entries.length);
     return true;
   });
+}
+function dropExercises(list) {
+  state.exercises = state.exercises.filter(e => !list.includes(e));
+  state.plans.forEach(p => { p.exIds = p.exIds.filter(id => !list.some(e => e.id === id)); });
+}
+function deleteSheet() {
+  const nameOf = e => state.exercises.find(x => x.id === e.exId)?.name;
+  const rows = trainedSessions().reverse().map(s => {
+    const done = s.entries.filter(e => doneSets(e).length);
+    const box = h('input', { type: 'checkbox', onchange: () => count() });
+    return { s, box, el: h('label', { class: 'pick' }, box, h('span', {}, fmtDate(s.date, { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' }),
+      done.some(e => e.imp) && ', eingelesen', h('span', { class: 'sub', style: 'display:block' }, done.map(nameOf).filter(Boolean).join(', ')))) };
+  });
+  const chosen = () => rows.filter(r => r.box.checked).map(r => r.s);
+  const status = h('p', { class: 'sub', role: 'status' });
+  const all = h('button', { type: 'button', class: 'btn', onclick: () => { const on = chosen().length < rows.length; rows.forEach(r => { r.box.checked = on; }); count(); } });
+  function count() {
+    const n = chosen().length;
+    status.textContent = `${n} von ${rows.length} ausgewählt`;
+    all.textContent = n < rows.length ? 'Alle auswählen' : 'Auswahl aufheben';
+  }
+  count();
+  sheet('Trainings löschen', [
+    h('p', { class: 'sub' }, 'Ein gelöschtes Training verschwindet mit allen Sätzen dieses Tages. Das lässt sich nur mit einem Backup zurückholen.'),
+    h('div', {}, all), status, h('div', {}, rows.map(r => r.el)),
+  ], () => {
+    const dates = chosen().map(s => s.date), gone = state.sessions.filter(s => dates.includes(s.date)), n = gone.length, before = JSON.stringify(state);
+    if (!n) return 'Wähle mindestens ein Training aus.';
+    if (!confirm(n === 1 ? `Training vom ${fmtDate(gone[0].date)} löschen?` : `${n} Trainings löschen?`)) return false;
+    state.sessions = state.sessions.filter(s => !gone.includes(s));
+    if (dates.includes(state.lastEdit?.date)) delete state.lastEdit;
+    if (!save()) { state = JSON.parse(before); return 'Löschen fehlgeschlagen, es wurde nichts geändert.'; }
+    if (dates.includes(view.date)) view.date = workoutDate();
+    // Selbst angelegte oder eingelesene Übungen, die dadurch leer geworden sind
+    const own = [...MY_EXERCISES, 'Schulterpresse', 'Butterfly'].map(x => x.toLowerCase());
+    const empty = state.exercises.filter(ex => !own.includes(ex.name.trim().toLowerCase())
+      && gone.some(s => s.entries.some(e => e.exId === ex.id)) && !state.sessions.some(s => s.entries.some(e => e.exId === ex.id)));
+    setTimeout(() => { toast(n === 1 ? 'Training gelöscht.' : `${n} Trainings gelöscht.`); if (empty.length) emptySheet(empty); });
+  }, null, { yes: 'Löschen', long: true });
+}
+function emptySheet(list) {
+  const boxes = list.map(ex => ({ ex, box: h('input', { type: 'checkbox', checked: !ex.note && !state.plans.some(p => p.exIds.includes(ex.id)) }) }));
+  sheet('Übungen aufräumen', [
+    h('p', { class: 'sub' }, 'Diese Übungen haben jetzt kein Training mehr. Die markierten werden gelöscht, damit sie beim nächsten Einlesen nicht wieder verwendet werden.'),
+    h('div', {}, boxes.map(b => h('label', { class: 'pick' }, b.box, b.ex.name))),
+  ], () => { dropExercises(boxes.filter(b => b.box.checked).map(b => b.ex)); }, null, { yes: 'Markierte löschen', no: 'Alle behalten' });
 }
 function planSheet(plan) {
   const name = h('input', { class: 'text', maxlength: 24, value: plan?.name ?? `Tag ${String.fromCharCode(65 + state.plans.length % 26)}` });
@@ -854,7 +908,7 @@ function parseNotes(text) {
     row.sets.push(...sets);
     usedDate = true;
   };
-  for (const raw of text.split(/\r?\n/)) {
+  for (const raw of text.normalize('NFC').split(/\r?\n/)) {
     let line = raw.replace(/[\t|\u00a0]+/g, ' ').trim();
     if (!line || /^(übung|satz\s*\d)/i.test(line) || /^\(?kg\s*\/\s*w/i.test(line)) continue;
     const found = findDate(line);
@@ -865,6 +919,8 @@ function parseNotes(text) {
       if (!/\d\s*(kg)?\s*[\/x×]\s*\d|\d\s*(min|km)/i.test(found.rest)) continue;
       line = found.rest.replace(/^[\s:,;–-]+/, ''); // Werte stehen in derselben Zeile wie das Datum
     }
+    line = line.replace(/^[\s•◦▪·*☐☑✓✔–-]+/, '').replace(/^\d{1,2}[.)]\s*(?=[a-zäöü])/i, ''); // Aufzählungszeichen und Nummern
+    if (!line) continue;
     const known = knownExerciseIn(line);
     if (isCardio(known)) {
       flush(); name = known.name; cardio = true;
@@ -895,19 +951,73 @@ function parseNotes(text) {
   flush();
   return { rows: rows.filter(r => r.date), undated: rows.filter(r => !r.date), problems };
 }
-function importRows(rows) {
-  const before = JSON.stringify(state);
+// Anzahl der Tippfehler zwischen zwei Wörtern
+function typos(a, b) {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length];
+}
+const wordsOf = s => s.toLowerCase().split(/[^a-z0-9äöüß]+/).filter(Boolean);
+const nearly = (a, b) => { const n = Math.min(a.length, b.length); return a === b || (n >= 5 && typos(a, b) <= (n >= 8 ? 2 : 1)); };
+const sameWord = (a, b) => nearly(a, b) || (a.length >= 3 && b.startsWith(a)) || (b.length >= 4 && a.startsWith(b)); // a darf b abkürzen
+// Passende Übungen zu einem unbekannten Namen. sure: nur andere Schreibweise. maybe: ein Name steckt im anderen, das kann auch eine andere Übung sein.
+function similarExercises(name) {
+  const key = name.toLowerCase(), a = wordsOf(name), sure = [], maybe = [];
+  for (const ex of state.exercises) {
+    if (isCardio(ex)) continue;
+    if (ex.aliases?.some(x => x.name === key)) return { sure: [ex], maybe: [] };
+    const b = wordsOf(ex.name);
+    if (!a.length || !b.length) continue;
+    const covered = b.every(y => a.some(x => sameWord(x, y))), extra = a.some(x => !b.some(y => sameWord(x, y)));
+    if ((covered && !extra) || nearly(a.join(''), b.join(''))) sure.push(ex); else if (covered || !extra) maybe.push(ex);
+  }
+  return sure.length === 1 ? { sure, maybe } : { sure: [], maybe: [...sure, ...maybe] };
+}
+// choice: Name aus den Notizen (klein geschrieben) → id der Übung. Ohne Eintrag entsteht eine neue Übung.
+function importRows(rows, choice = new Map()) {
+  const before = JSON.stringify(state), imp = Date.now(), days = [];
   let added = 0, skipped = 0;
   for (const r of rows) {
+    const key = r.name.toLowerCase();
     let ex = findExercise(r.name);
-    if (!ex) state.exercises.push(ex = newExercise(r.name));
-    const old = entryOf(r.date, ex.id);
-    if ((old && doneSets(old).length) || isCardio(ex) !== (r.sets[0].min !== undefined)) { skipped++; continue; }
-    if (old) old.sets = r.sets; else putEntry(r.date, { exId: ex.id, sets: r.sets });
-    added++;
+    if (!ex && (ex = state.exercises.find(e => e.id === choice.get(key)))) {
+      if (!ex.aliases?.some(a => a.name === key)) {
+        state.exercises.forEach(e => { e.aliases = (e.aliases || []).filter(a => a.name !== key); });
+        ex.aliases.push({ name: key, imp });
+      }
+    }
+    if (!ex) state.exercises.push(ex = newExercise(r.name, { aliases: [], imp }));
+    // Zwei Schreibweisen derselben Übung am selben Tag gehören zusammen.
+    const day = days.find(d => d.date === r.date && d.ex === ex);
+    if (day) { day.sets.push(...r.sets); day.n++; } else days.push({ date: r.date, ex, sets: [...r.sets], n: 1 });
+  }
+  for (const { date, ex, sets, n } of days) {
+    const old = entryOf(date, ex.id);
+    if ((old && doneSets(old).length) || sets.some(s => isCardio(ex) !== (s.min !== undefined))) { skipped += n; continue; }
+    if (old) Object.assign(old, { sets, imp }); else putEntry(date, { exId: ex.id, sets, imp });
+    added += n;
   }
   if (!save()) { state = JSON.parse(before); return null; }
   return { added, skipped };
+}
+function lastImport() {
+  const entries = state.sessions.flatMap(s => s.entries.filter(e => e.imp)), id = Math.max(0, ...entries.map(e => e.imp));
+  return id ? { id, count: entries.filter(e => e.imp === id).length } : null;
+}
+// Entfernt alles, was dieser Import angelegt hat, auch die dabei gemerkten Zuordnungen.
+function undoImport(id) {
+  const before = JSON.stringify(state);
+  state.sessions.forEach(s => { s.entries = s.entries.filter(e => e.imp !== id); });
+  state.sessions = state.sessions.filter(s => s.entries.length);
+  state.exercises.forEach(ex => { ex.aliases = (ex.aliases || []).filter(a => a.imp !== id); });
+  dropExercises(state.exercises.filter(ex => ex.imp === id && !ex.note && !state.plans.some(p => p.exIds.includes(ex.id))
+    && !state.sessions.some(s => s.entries.some(e => e.exId === ex.id))));
+  if (!save()) { state = JSON.parse(before); return false; }
+  return true;
 }
 
 /* ---------- Mehr ---------- */
@@ -938,21 +1048,42 @@ function moreView() {
   const check = () => {
     const { rows, undated, problems } = parseNotes(area.value);
     const days = new Set(rows.map(r => r.date)).size;
+    const unknown = [...new Map(rows.filter(r => !findExercise(r.name)).map(r => [r.name.toLowerCase(), r.name]))].map(([key, name]) => {
+      const { sure, maybe } = similarExercises(name), first = [...sure, ...maybe];
+      const rest = state.exercises.filter(e => !isCardio(e) && !first.includes(e)), option = e => h('option', { value: e.id, selected: e === sure[0] }, e.name);
+      const select = h('select', { class: 'text', onchange: () => { select.removeAttribute('aria-invalid'); drawEntries(); } },
+        !sure.length && maybe.length > 0 && h('option', { value: '' }, 'Bitte wählen'),
+        first.map(option), h('option', { value: 'new', selected: !first.length }, 'Als neue Übung anlegen'), rest.map(option));
+      const n = rows.filter(r => r.name.toLowerCase() === key).length;
+      return { key, select, el: h('label', { class: 'assign' }, h('span', {}, h('b', {}, name), ` (${n} ${n === 1 ? 'Eintrag' : 'Einträge'})`), select) };
+    });
+    const entries = h('ul'), error = h('p', { class: 'error', role: 'alert', hidden: true }, 'Wähle noch für jeden Namen eine Übung aus.');
+    const targetOf = r => { const id = unknown.find(u => u.key === r.name.toLowerCase())?.select.value; return state.exercises.find(e => e.id === id)?.name ?? r.name; };
+    const drawEntries = () => entries.replaceChildren(...rows.map(r => h('li', {}, `${fmtDate(r.date)}: ${targetOf(r)} ${r.sets.map(setText).join(' · ')}`)));
+    drawEntries();
     preview.replaceChildren(...[
       h('p', {}, rows.length ? `Erkannt: ${rows.length} Einträge an ${days} ${days === 1 ? 'Trainingstag' : 'Trainingstagen'}` : 'Keine Einträge mit Datum erkannt.'),
-      rows.length && list(rows.map(r => `${fmtDate(r.date)}: ${r.name} ${r.sets.map(setText).join(' · ')}`)),
+      unknown.length && h('div', { class: 'assigns' },
+        h('p', {}, unknown.length === 1 ? 'Diesen Namen gibt es in der App noch nicht. Zu welcher Übung gehört er?' : `Diese ${unknown.length} Namen gibt es in der App noch nicht. Zu welcher Übung gehören sie?`),
+        unknown.map(u => u.el)),
+      rows.length && h('details', {}, h('summary', {}, 'Alle Einträge ansehen'), entries),
       undated.length && h('p', {}, 'Ohne Datum, wird nicht übernommen. Schreibe das Datum in die Zeile darüber:'),
       undated.length && list(undated.map(r => `${r.name} ${r.sets.map(setText).join(' · ')}`)),
       problems.length && h('p', {}, 'Nicht erkannt:'),
       problems.length && list(problems),
+      error,
       rows.length && h('button', { type: 'button', class: 'btn primary', onclick: () => {
-        const r = importRows(rows);
+        const open = unknown.filter(u => !u.select.value);
+        error.hidden = !open.length;
+        if (open.length) { open.forEach(u => u.select.setAttribute('aria-invalid', 'true')); open[0].select.focus(); return; }
+        const r = importRows(rows, new Map(unknown.map(u => [u.key, u.select.value])));
         if (!r) return;
         view.importText = ''; render();
         toast(`${r.added} Einträge übernommen${r.skipped ? `, ${r.skipped} schon vorhanden` : ''}.`);
       } }, 'Übernehmen'),
     ].filter(Boolean));
   };
+  const imported = lastImport();
   const move = (i, d) => { const a = state.exercises; [a[i], a[i + d]] = [a[i + d], a[i]]; save(); render(); };
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async e => {
     const f = e.target.files[0]; e.target.value = '';
@@ -981,7 +1112,15 @@ function moreView() {
         h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: () => planSheet(null) }, 'Plan anlegen'))),
       h('section', { class: 'card' }, h('h2', {}, 'Aus Notizen übernehmen'),
         h('p', { class: 'sub', style: 'margin-bottom:10px' }, 'Füge deine Tabellen ein, jeweils mit dem Datum in der Zeile darüber. Mehrere Trainings auf einmal sind möglich.'),
-        area, h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: check }, 'Prüfen')), preview),
+        area, h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: check }, 'Prüfen')), preview,
+        imported && h('div', { class: 'undo' }, h('p', { class: 'sub' }, `Zuletzt eingelesen am ${fmtDate(isoOf(new Date(imported.id)))}: ${imported.count} ${imported.count === 1 ? 'Eintrag' : 'Einträge'}`),
+          h('button', { type: 'button', class: 'btn', onclick: () => {
+            if (!confirm(`${imported.count} ${imported.count === 1 ? 'eingelesenen Eintrag' : 'eingelesene Einträge'} löschen? Änderungen, die du seitdem daran gemacht hast, gehen mit verloren.`)) return;
+            if (undoImport(imported.id)) { render(); toast('Einlesen rückgängig gemacht.'); }
+          } }, 'Einlesen rückgängig machen'))),
+      trainedSessions().length > 0 && h('section', { class: 'card' }, h('h2', {}, 'Trainings löschen'),
+        h('p', { class: 'sub' }, 'Wähle einzelne oder alle Trainings aus, auch früher eingelesene.'),
+        h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: deleteSheet }, 'Trainings auswählen'))),
       h('section', { class: 'card' }, h('h2', {}, 'Sichern'),
         h('p', { class: 'sub' }, 'Deine Daten liegen nur auf diesem Gerät. Sichere sie ab und zu, zum Beispiel in iCloud Drive.'),
         h('div', { class: 'row' },
