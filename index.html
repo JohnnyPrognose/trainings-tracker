@@ -22,7 +22,8 @@
 }
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
-html { -webkit-text-size-adjust: 100%; background: var(--page); }
+/* Kurze Seiten: Sonst zieht iOS bei Apps vom Home-Bildschirm die Statusleiste ab und die Menüleiste sitzt zu hoch. */
+html { -webkit-text-size-adjust: 100%; background: var(--page); min-height: calc(100% + env(safe-area-inset-top)); }
 body {
   background: var(--page); color: var(--ink);
   font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
