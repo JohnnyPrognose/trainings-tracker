@@ -134,7 +134,7 @@ textarea { min-height: 150px; resize: vertical; }
 .assigns { margin: 10px 0; padding: 12px; background: var(--wash); border-radius: 4px; display: grid; gap: 12px; }
 .assign { display: grid; gap: 4px; overflow-wrap: anywhere; }
 [aria-invalid=true] { border-color: var(--danger); }
-.preview summary { min-height: 44px; display: flex; align-items: center; color: var(--ink-2); cursor: pointer; text-decoration: underline; }
+.preview summary, .more summary { min-height: 44px; display: flex; align-items: center; color: var(--ink-2); cursor: pointer; text-decoration: underline; }
 .preview .btn { margin-top: 8px; }
 .undo { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); display: grid; gap: 8px; justify-items: start; }
 .preview ul { padding-left: 18px; margin: 4px 0 8px; }
@@ -207,7 +207,7 @@ function initialState() {
       newExercise('Butterfly', { start: [{ kg: 58, reps: 12 }, { kg: 58, reps: 9 }] }),
     ],
     plans: [], // { id, name, exIds }
-    sessions: [], // { date, planId, ms: Dauer, body: Körpergewicht, entries: [{ exId, sets: [{ kg, reps, done }] }] }
+    sessions: [], // { date, planId, ms: Dauer, entries: [{ exId, sets: [{ kg, reps, done }] }] }
     // active: { date, start, last, planId, rest: Ende der Pause } solange ein Training läuft
   };
 }
@@ -229,9 +229,18 @@ function upgrade(s) {
   s.plans ??= [];
   s.rest = { len: 90, auto: true, sound: true, ...(s.rest && typeof s.rest === 'object' ? s.rest : {}) }; // Pause in Sekunden
   if (!(Number.isFinite(s.rest.len) && s.rest.len >= 15 && s.rest.len <= 600)) s.rest.len = 90;
-  if (!goodBody(s.body)) delete s.body; // Körpergewicht in kg
+  // Körpergewicht: { date, kg }, höchstens ein Eintrag pro Tag, nach Datum sortiert
+  const weights = new Map();
+  if (Array.isArray(s.weights)) { for (const w of s.weights) if (w && /^\d{4}-\d{2}-\d{2}$/.test(w.date) && goodBody(w.kg)) weights.set(w.date, w.kg); }
+  else { // Version 5 kannte nur das aktuelle Gewicht und das beim Training
+    let kg;
+    for (const x of [...s.sessions].sort((a, b) => a.date < b.date ? -1 : 1)) if (goodBody(x.body) && x.body !== kg) weights.set(x.date, kg = x.body);
+    if (goodBody(s.body) && s.body !== kg) weights.set(today(), s.body);
+  }
+  s.weights = [...weights].map(([date, kg]) => ({ date, kg })).sort((a, b) => a.date < b.date ? -1 : 1);
+  delete s.body;
   if (!(s.active && /^\d{4}-\d{2}-\d{2}$/.test(s.active.date) && Number.isFinite(s.active.start) && Number.isFinite(s.active.last))) delete s.active;
-  for (const x of s.sessions) { if (!(Number.isFinite(x.ms) && x.ms > 0)) delete x.ms; if (!goodBody(x.body)) delete x.body; }
+  for (const x of s.sessions) { if (!(Number.isFinite(x.ms) && x.ms > 0)) delete x.ms; delete x.body; }
   delete s.lastEdit; // bis Version 4
   if (!s.seeded) { // einmalig, damit gelöschte Übungen nicht wiederkommen
     for (const name of MY_EXERCISES) if (!s.exercises.some(e => e.name.trim().toLowerCase() === name.toLowerCase()))
@@ -355,7 +364,7 @@ function render() {
   document.getElementById('tabs').replaceChildren(...Object.entries(TABS).map(([id, label]) =>
     h('button', { type: 'button', 'aria-current': view.tab === id ? 'page' : null, onclick: () => { if (id === 'training') toWorkout(); go(id); } }, label)));
   app.replaceChildren(...{ training: view.open ? trainingView : startView, uebersicht: overviewView, verlauf: historyView, mehr: moreView }[view.tab]());
-  if (view.tab === 'verlauf') drawChart();
+  drawCharts();
   tick();
 }
 
@@ -432,7 +441,7 @@ const shareDone = sets => sets.filter(s => s.done).length / sets.length;
 // Grobe Schätzung: MET × Körpergewicht × Stunden. Krafttraining mit 8 bis 15 Wiederholungen zählt 3,5 MET, Pausen eingerechnet.
 // Laufband nach den ACSM-Formeln für Gehen und (ab 7 km/h) Laufen ohne Steigung.
 function kcalOf(s) {
-  const body = s.body ?? state.body, sets = s.entries.flatMap(doneSets), cardio = sets.filter(x => x.min !== undefined);
+  const body = s.body ?? bodyAt(s.date), sets = s.entries.flatMap(doneSets), cardio = sets.filter(x => x.min !== undefined);
   if (!body || !sets.length || (!s.ms && cardio.length < sets.length)) return null;
   const run = cardio.reduce((a, x) => {
     const speed = x.min && x.km ? x.km / x.min * 60 : 0, perMin = speed * 1000 / 60;
@@ -440,6 +449,11 @@ function kcalOf(s) {
   }, 0);
   const lift = Math.max(0, (s.ms || 0) / 3600000 - total(cardio, 'min') / 60);
   return Math.round(body * (run + lift * 3.5) / 10) * 10;
+}
+// Gewicht, das an diesem Tag galt: letzter Eintrag bis dahin, sonst der erste danach
+const bodyAt = date => (state.weights.filter(w => w.date <= date).pop() ?? state.weights[0])?.kg;
+function setWeight(date, kg) {
+  state.weights = [...state.weights.filter(w => w.date !== date), { date, kg }].sort((a, b) => a.date < b.date ? -1 : 1);
 }
 const minutes = ms => Math.max(1, Math.round(ms / 60000));
 function summaryOf(s) {
@@ -449,12 +463,12 @@ function summaryOf(s) {
 const readNumber = input => { const x = input.value.trim().replace(',', '.'); return /^\d+(\.\d+)?$/.test(x) ? Number(x) : NaN; };
 // Dauer eintragen, beim laufenden Training zugleich das Ende.
 function durationSheet(date, finish) {
-  const s = sessionOf(date), a = state.active, now = Date.now();
+  const s = sessionOf(date), a = state.active, now = Date.now(), known = bodyAt(date);
   // Liegt der letzte Satz länger zurück, wurde das Beenden wohl vergessen.
   const late = finish && now - a.last > 15 * 60000, end = late ? a.last : now;
   const ms = (s.ms || 0) + (finish ? Math.max(0, end - a.start) : 0);
   const min = h('input', { class: 'text', inputmode: 'numeric', value: ms ? String(minutes(ms)) : '', oninput: () => show() });
-  const body = h('input', { class: 'text', inputmode: 'decimal', value: state.body ? kgText(state.body) : '', placeholder: 'z. B. 80', oninput: () => show() });
+  const body = h('input', { class: 'text', inputmode: 'decimal', value: known ? kgText(known) : '', placeholder: 'z. B. 80', oninput: () => show() });
   const line = h('p', { role: 'status' });
   const show = () => { const m = readNumber(min), b = readNumber(body); line.textContent = summaryOf({ ...s, ms: m > 0 ? m * 60000 : 0, body: goodBody(b) ? b : undefined }); };
   show();
@@ -470,7 +484,7 @@ function durationSheet(date, finish) {
     if (body.value.trim() && !goodBody(b)) return 'Das Körpergewicht muss zwischen 30 und 300 kg liegen.';
     const before = JSON.stringify(state), x = sessionOf(date);
     x.ms = Math.round(m) === minutes(ms || 1) && ms ? ms : m * 60000;
-    if (goodBody(b)) { x.body = b; if (finish || !state.body) state.body = b; } else delete x.body;
+    if (goodBody(b) && b !== known) setWeight(date, b);
     if (finish) delete state.active;
     if (!save()) { state = JSON.parse(before); return 'Speichern fehlgeschlagen, es wurde nichts geändert.'; }
     if (finish) { endRest(); toWorkout(); setTimeout(() => { scrollTo(0, 0); toast('Training gespeichert. Stark!'); }); }
@@ -492,7 +506,7 @@ function closeForgotten() {
   const a = state.active;
   if (!a || Date.now() - Math.max(a.start, a.last) < WORKOUT_GAP) return false;
   const s = sessionOf(a.date), done = s && anyDone(s);
-  if (done && a.last > a.start) { s.ms = (s.ms || 0) + a.last - a.start; if (state.body) s.body = state.body; }
+  if (done && a.last > a.start) { s.ms = (s.ms || 0) + a.last - a.start; }
   delete state.active; save();
   if (done) toast(`Training vom ${fmtDate(a.date)} automatisch beendet, gerechnet bis zum letzten Satz.`);
   return true;
@@ -842,6 +856,37 @@ function emptySheet(list) {
     h('div', {}, boxes.map(b => h('label', { class: 'pick' }, b.box, b.ex.name))),
   ], () => { dropExercises(boxes.filter(b => b.box.checked).map(b => b.ex)); }, null, { yes: 'Markierte löschen', no: 'Alle behalten' });
 }
+function weightSheet(entry) {
+  const kg = h('input', { class: 'text', inputmode: 'decimal', placeholder: 'z. B. 80,5', value: entry ? kgText(entry.kg) : '' });
+  const date = h('input', { class: 'text', type: 'date', max: today(), value: entry?.date ?? today() });
+  sheet(entry ? 'Gewicht ändern' : 'Gewicht eintragen', [h('label', {}, 'Körpergewicht in kg', kg), h('label', {}, 'Datum', date)], () => {
+    const n = readNumber(kg), d = date.value;
+    if (!goodBody(n)) return 'Das Körpergewicht muss zwischen 30 und 300 kg liegen.';
+    if (!d || d > today()) return 'Wähle ein Datum bis heute.';
+    const other = state.weights.find(w => w.date === d);
+    if (other && d !== entry?.date && !confirm(`Am ${fmtDate(d)} stehen schon ${kgText(other.kg)} kg. Ersetzen?`)) return false;
+    if (entry) state.weights = state.weights.filter(w => w.date !== entry.date);
+    setWeight(d, round2(n));
+  }, entry && (() => {
+    if (!confirm(`Gewicht vom ${fmtDate(entry.date)} löschen?`)) return false;
+    state.weights = state.weights.filter(w => w.date !== entry.date);
+    return true;
+  }));
+  if (!entry) kg.focus();
+}
+function weightCard() {
+  const list = state.weights, first = list[0], last = list.at(-1), diff = list.length > 1 ? round2(last.kg - first.kg) : 0;
+  return h('section', { class: 'card' },
+    h('div', { class: 'head' }, h('h2', {}, 'Körpergewicht'), h('button', { type: 'button', class: 'btn', onclick: () => weightSheet() }, 'Eintragen')),
+    last ? [h('p', { class: 'figure' }, `${kgText(last.kg)} kg`),
+      h('p', { class: 'sub' }, list.length < 2 ? `Stand ${fmtDate(last.date)}. Ab dem zweiten Eintrag siehst du hier die Kurve.`
+        : diff ? `${diff > 0 ? '+' : '−'}${kgText(Math.abs(diff))} kg seit ${fmtDate(first.date)}` : `Unverändert seit ${fmtDate(first.date)}`),
+      list.length > 1 && h('div', { class: 'chart', id: 'weight-chart' }),
+      h('details', { class: 'more' }, h('summary', {}, list.length === 1 ? 'Eintrag ändern' : `Alle ${list.length} Einträge`),
+        h('ul', { class: 'history' }, [...list].reverse().map(w => h('li', {}, h('button', { type: 'button', onclick: () => weightSheet(w) },
+          h('span', { class: 'd' }, fmtDate(w.date)), h('span', {}, `${kgText(w.kg)} kg`))))))]
+      : h('p', { class: 'sub' }, 'Trage dein Gewicht ab und zu ein. Die App zeigt dir die Entwicklung und schätzt damit auch die Kalorien.'));
+}
 function planSheet(plan) {
   const name = h('input', { class: 'text', maxlength: 24, value: plan?.name ?? `Tag ${String.fromCharCode(65 + state.plans.length % 26)}` });
   const boxes = state.exercises.map(ex => ({ ex, box: h('input', { type: 'checkbox', checked: plan?.exIds.includes(ex.id) }) }));
@@ -895,7 +940,7 @@ function weekStreak(dates) {
 }
 function overviewView() {
   const dates = trainedSessions().map(s => s.date), known = new Set(dates);
-  if (!dates.length) return [h('h1', {}, 'Übersicht'), h('div', { class: 'stack' }, h('p', { class: 'card' }, 'Hake deinen ersten Satz ab oder übernimm deine Notizen unter „Mehr“. Dann siehst du hier deine Wochen und Fortschritte.'))];
+  if (!dates.length) return [h('h1', {}, 'Übersicht'), h('div', { class: 'stack' }, h('p', { class: 'card' }, 'Hake deinen ersten Satz ab oder übernimm deine Notizen unter „Mehr“. Dann siehst du hier deine Wochen und Fortschritte.'), weightCard())];
   const start = addDays(mondayOf(new Date()), -77), now = today();
   const weeks = Array.from({ length: 12 }, (_, w) => Array.from({ length: 7 }, (_, d) => isoOf(addDays(start, w * 7 + d))));
   const count = week => week.filter(d => known.has(d)).length;
@@ -915,6 +960,7 @@ function overviewView() {
               : h('span', { class: cls });
           })]),
           h('span', { class: 'wd' }, 'Σ'), weeks.map(w => h('span', { class: 'sum' }, String(count(w)))))),
+      weightCard(),
       h('section', { class: 'card' }, h('h2', {}, 'Letzte Trainings'),
         h('ul', { class: 'history' }, trainedSessions().slice(-8).reverse().map(s => h('li', {}, h('button', { type: 'button', onclick: () => openDay(s.date) },
           h('span', { class: 'd' }, fmtDate(s.date, { day: '2-digit', month: '2-digit' })), h('span', { class: 'r' }, summaryOf(s))))))),
@@ -1007,17 +1053,22 @@ function niceTicks(min, max) {
   for (let i = Math.floor(min / step + 1e-9); ; i++) { out.push(+(i * step).toFixed(6)); if (i * step >= max - 1e-9) break; }
   return out;
 }
-function drawChart() {
-  const box = document.getElementById('chart');
-  if (!box) return;
-  const ex = currentExercise(), m = metricFor(ex, historyOf(ex.id));
-  const pts = historyOf(ex.id).map(x => ({ date: x.date, t: localDate(x.date).getTime(), v: m.calc(doneSets(x.entry)), sets: doneSets(x.entry) }));
+function drawCharts() {
+  const box = document.getElementById('chart'), weight = document.getElementById('weight-chart');
+  if (box) {
+    const ex = currentExercise(), hist = historyOf(ex.id), m = metricFor(ex, hist);
+    drawChart(box, hist.map(x => ({ date: x.date, v: m.calc(doneSets(x.entry)), text: doneSets(x.entry).map(setText).join(' · ') })), m, `${m.title} für ${ex.name}, ${hist.length} Trainings.`);
+  }
+  if (weight) drawChart(weight, state.weights.map(w => ({ date: w.date, v: w.kg })), { unit: 'kg', digits: 2 }, `Körpergewicht, ${state.weights.length} Einträge.`);
+}
+function drawChart(box, points, m, label) {
+  const pts = points.map(p => ({ ...p, t: localDate(p.date).getTime() }));
   const W = box.clientWidth, H = 226, top = 54, bottom = 24;
   const ticks = niceTicks(Math.min(...pts.map(p => p.v)), Math.max(...pts.map(p => p.v)));
   const left = Math.max(...ticks.map(t => num(t).length)) * 7 + 10, right = 24;
   const x = t => left + (t - pts[0].t) / (pts.at(-1).t - pts[0].t) * (W - left - right);
   const y = v => H - bottom - (v - ticks[0]) / (ticks.at(-1) - ticks[0]) * (H - top - bottom);
-  const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, height: H, role: 'img', tabindex: 0, 'aria-label': `${m.title} für ${ex.name}, ${pts.length} Trainings. Alle Werte stehen in der Liste darunter.` });
+  const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, height: H, role: 'img', tabindex: 0, 'aria-label': `${label} Alle Werte stehen in der Liste darunter.` });
   for (const t of ticks) root.append(
     svg('line', { x1: left, x2: W - right, y1: y(t), y2: y(t), stroke: 'var(--line)' }),
     svg('text', { x: left - 8, y: y(t) + 4, 'text-anchor': 'end' }, num(t)));
@@ -1039,7 +1090,7 @@ function drawChart() {
     for (const [k, v] of [['x1', x(p.t)], ['x2', x(p.t)], ['visibility', 'visible']]) hair.setAttribute(k, v);
     for (const [k, v] of [['cx', x(p.t)], ['cy', y(p.v)], ['visibility', 'visible']]) mark.setAttribute(k, v);
     endLabel.setAttribute('visibility', 'hidden');
-    tip.replaceChildren(h('b', {}, `${num(p.v, m.digits)} ${m.unit}`), `${fmtDate(p.date)}: ${p.sets.map(setText).join(' · ')}`);
+    tip.replaceChildren(h('b', {}, `${num(p.v, m.digits)} ${m.unit}`), p.text ? `${fmtDate(p.date)}: ${p.text}` : fmtDate(p.date));
     tip.hidden = false;
     tip.style.left = Math.max(0, Math.min(W - tip.offsetWidth, x(p.t) - tip.offsetWidth / 2)) + 'px';
   }
@@ -1325,14 +1376,7 @@ function moreView() {
       h('section', { class: 'card settings' }, h('h2', {}, 'Pause und Kalorien'),
         [['auto', 'Pause nach jedem abgehakten Satz starten'], ['sound', 'Ton am Ende der Pause']].map(([key, label]) => h('label', { class: 'pick' },
           h('input', { type: 'checkbox', checked: !!state.rest[key], onchange: e => { state.rest[key] = e.target.checked; save(); } }), label)),
-        h('label', { class: 'assign' }, 'Körpergewicht in kg', h('input', { class: 'text', inputmode: 'decimal', placeholder: 'z. B. 80', value: state.body ? kgText(state.body) : '', onchange: e => {
-          const n = readNumber(e.target);
-          if (!e.target.value.trim()) delete state.body;
-          else if (goodBody(n)) state.body = n;
-          else { toast('Das Körpergewicht muss zwischen 30 und 300 kg liegen.'); e.target.value = state.body ? kgText(state.body) : ''; return; }
-          save();
-        } })),
-        h('p', { class: 'sub' }, 'Kalorien sind eine grobe Schätzung aus Dauer und Körpergewicht, beim Laufband auch aus dem Tempo.')),
+        h('p', { class: 'sub' }, 'Kalorien sind eine grobe Schätzung aus Dauer und Körpergewicht, beim Laufband auch aus dem Tempo. Dein Gewicht trägst du unter „Übersicht“ ein.')),
       h('section', { class: 'card' }, h('h2', {}, 'Trainingspläne'),
         h('p', { class: 'sub' }, 'Teile Übungen auf Tage auf. Die App schlägt dann immer den nächsten Tag vor. Ohne Plan siehst du alle Übungen.'),
         state.plans.map(p => h('div', { class: 'manage' }, h('button', { type: 'button', class: 'open', style: 'grid-column:1/-1', onclick: () => planSheet(p) },
@@ -1371,7 +1415,7 @@ document.addEventListener('visibilitychange', () => {
 });
 addEventListener('storage', e => { if ((e.key === KEY || e.key === null) && pullChanges()) render(); });
 let lastWidth = innerWidth;
-addEventListener('resize', () => { if (innerWidth !== lastWidth) { lastWidth = innerWidth; drawChart(); } });
+addEventListener('resize', () => { if (innerWidth !== lastWidth) { lastWidth = innerWidth; drawCharts(); } });
 closeForgotten();
 toWorkout();
 save();
