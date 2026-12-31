@@ -1,5 +1,5 @@
 // Startet sofort aus dem Cache (auch ohne Empfang) und holt neue Versionen im Hintergrund.
-const CACHE = 'training-app-v6';
+const CACHE = 'training-app-v7';
 const FILES = ['./', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 const HOME = new URL('./', self.location.href).pathname;
 

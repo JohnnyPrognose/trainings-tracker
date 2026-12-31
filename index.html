@@ -96,6 +96,14 @@ textarea { min-height: 150px; resize: vertical; }
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--field); border-radius: 6px; padding: 3px; }
 .seg button { min-height: 42px; border-radius: 4px; font-size: 19px; color: var(--ink-2); }
 .seg button[aria-pressed=true] { background: var(--ink); color: var(--on-ink); }
+.seg.half { grid-template-columns: repeat(2, 1fr); margin-top: 12px; }
+.muscles { list-style: none; padding: 0; margin-top: 12px; display: grid; gap: 14px; }
+.muscles li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; align-items: baseline; }
+.muscles .m { font-weight: 600; }
+.muscles .n { font: 800 22px/1 var(--display); font-stretch: 75%; font-variant-numeric: tabular-nums; }
+.muscles .bar { grid-column: 1 / -1; height: 10px; background: var(--field); border-radius: 2px; overflow: hidden; }
+.muscles .bar span { display: block; height: 100%; background: var(--series); border-radius: 0 4px 4px 0; }
+.muscles .sub { grid-column: 1 / -1; font-size: 14px; overflow-wrap: anywhere; }
 .figure { font-size: 48px; line-height: 1; }
 .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .tiles.two { grid-template-columns: repeat(2, 1fr); }
@@ -197,7 +205,20 @@ const isCardio = ex => ex?.type === 'cardio';
 const setText = s => s.min !== undefined ? `${kgText(s.min)} Min.${s.km ? `, ${kgText(s.km)} km` : ''}` : `${kgText(s.kg)}/${s.reps}`;
 
 const DEFAULTS = { note: '', min: 8, max: 12, step: 2.5 };
-const newExercise = (name, extra = {}) => ({ id: uid(), name, ...DEFAULTS, ...extra });
+const MUSCLES = ['Brust', 'Rücken', 'Schultern', 'Bizeps', 'Trizeps', 'Beine', 'Bauch'];
+// Hauptmuskel nach dem Namen. Die Reihenfolge zählt: „Leg Curl“ ist Beine, „Brustgestütztes Rudern“ ist Rücken.
+const MUSCLE_WORDS = [
+  ['Bauch', /crunch|bauch|sit-?\s?ups?|plank|beinheben|leg raise|rumpf/],
+  ['Beine', /\bleg|bein|knie|squat|wade|\bcalf|adduk|abduk|ausfallschritt|lunge|\bhip|glute/],
+  ['Trizeps', /tri[zc]eps|push-?\s?downs?|\bdips?\b|french press|kickback/],
+  ['Schultern', /schulter|shoulder|seitheben|frontheben|lateral|overhead|military|face\s?pull|revers\w* (butterfly|fly)|(butterfly|fly) revers/],
+  ['Rücken', /rudern|\brow|\blat|latzug|klimmz|pull-?\s?ups?|chin-?\s?ups?|\brücken|kreuzheben|deadlift/],
+  ['Bizeps', /bi[zc]eps|curl|preacher/],
+  ['Brust', /brust|butterfly|\bfly|bankdr|bench|chest|liegest|push-?\s?ups?/],
+];
+const guessMuscle = name => MUSCLE_WORDS.find(([, re]) => re.test(name.toLowerCase()))?.[0];
+// muscle: Muskelgruppe, „keine“ oder undefined, solange nichts gewählt ist
+const newExercise = (name, extra = {}) => ({ id: uid(), name, ...DEFAULTS, muscle: guessMuscle(name), ...extra });
 
 function initialState() {
   return {
@@ -249,6 +270,7 @@ function upgrade(s) {
   }
   for (const ex of s.exercises) {
     if (typeof ex.note !== 'string') ex.note = DEFAULTS.note;
+    if (ex.muscle !== 'keine' && !MUSCLES.includes(ex.muscle)) ex.muscle = guessMuscle(ex.name);
     ex.aliases = Array.isArray(ex.aliases) ? ex.aliases.filter(a => a && typeof a.name === 'string') : []; // Schreibweisen aus Notizen
     if (!(Number.isInteger(ex.min) && Number.isInteger(ex.max) && ex.min >= 1 && ex.max >= ex.min)) { ex.min = DEFAULTS.min; ex.max = DEFAULTS.max; }
     if (!(Number.isFinite(ex.step) && ex.step > 0)) ex.step = DEFAULTS.step;
@@ -784,7 +806,10 @@ function exerciseSheet(ex) {
   const used = historyOf(ex.id).length > 0;
   const type = h('select', { class: 'text', disabled: used, onchange: () => { goal.hidden = type.value === 'cardio'; } },
     h('option', { value: 'kraft', selected: !isCardio(ex) }, 'Gewicht und Wiederholungen'), h('option', { value: 'cardio', selected: isCardio(ex) }, 'Minuten und Kilometer'));
+  const muscle = h('select', { class: 'text' }, !ex.muscle && h('option', { value: '' }, 'Noch nicht zugeordnet'),
+    [...MUSCLES, 'keine'].map(m => h('option', { value: m, selected: m === ex.muscle }, m === 'keine' ? 'Keine Muskelgruppe' : m)));
   const goal = h('div', { hidden: isCardio(ex), style: 'display:grid;gap:14px' },
+    h('label', {}, 'Muskelgruppe', muscle),
     h('div', { class: 'three' }, h('label', {}, 'Wdh. von', min), h('label', {}, 'Wdh. bis', max), h('label', {}, 'Schritt in kg', step)),
     h('p', { class: 'sub' }, 'Schaffst du in jedem Satz die obere Zahl, schlägt die App das nächste Gewicht vor. Der Schritt gilt auch für + und −.'));
   sheet('Übung anpassen', [
@@ -801,6 +826,7 @@ function exerciseSheet(ex) {
       ex.type = type.value; delete ex.start;
       state.sessions.forEach(s => { s.entries = s.entries.filter(e => e.exId !== ex.id); });
     }
+    if (muscle.value) ex.muscle = muscle.value;
     Object.assign(ex, { name: n, note: note.value.trim(), min: a, max: b, step: round2(c) || 0.1 });
   }, () => {
     const n = historyOf(ex.id).length;
@@ -938,6 +964,37 @@ function weekStreak(dates) {
   while (has(m)) { n++; m = addDays(m, -7); }
   return n;
 }
+// Erledigte Sätze je Muskelgruppe in dieser Woche oder im Schnitt der letzten (höchstens 4) vollen Wochen
+function muscleSets(average) {
+  const monday = mondayOf(new Date()), first = trainedSessions()[0]?.date;
+  let weeks = 0;
+  if (average) while (weeks < 4 && first && first <= isoOf(addDays(monday, -7 * weeks - 1))) weeks++;
+  const from = isoOf(addDays(monday, -7 * weeks)), to = average ? isoOf(monday) : '9999';
+  const count = new Map(MUSCLES.map(m => [m, 0])), group = new Map(state.exercises.filter(ex => !isCardio(ex)).map(ex => [ex.id, ex.muscle]));
+  for (const s of state.sessions) if (s.date >= from && s.date < to) for (const e of s.entries) {
+    const m = group.get(e.exId);
+    if (count.has(m)) count.set(m, count.get(m) + doneSets(e).length);
+  }
+  return { weeks, list: MUSCLES.map(name => ({ name, sets: average ? count.get(name) / Math.max(1, weeks) : count.get(name), exercises: state.exercises.filter(ex => !isCardio(ex) && ex.muscle === name) })) };
+}
+function muscleCard() {
+  const avg = view.muscles === 'schnitt', { weeks, list } = muscleSets(avg), max = Math.max(1, ...list.map(x => x.sets));
+  const open = state.exercises.filter(ex => !isCardio(ex) && !ex.muscle), trained = list.some(x => x.sets), low = Math.min(...list.map(x => x.sets));
+  const least = list.filter(x => x.sets === low).map(x => x.name);
+  const tab = (id, label) => h('button', { type: 'button', 'aria-pressed': String((view.muscles || 'woche') === id), onclick: () => { view.muscles = id; render(); } }, label);
+  return h('section', { class: 'card' }, h('h2', {}, 'Muskelgruppen'),
+    h('p', { class: 'sub' }, 'Erledigte Sätze pro Woche. Jede Übung zählt für ihren Hauptmuskel.'),
+    h('div', { class: 'seg half', role: 'group', 'aria-label': 'Zeitraum' }, tab('woche', 'Diese Woche'), tab('schnitt', 'Schnitt')),
+    avg && !weeks ? h('p', { style: 'margin-top:12px' }, 'Den Schnitt siehst du, sobald deine erste Trainingswoche vorbei ist.') : [
+      avg && h('p', { class: 'sub', style: 'margin-top:10px' }, weeks === 1 ? 'Letzte volle Woche' : `Durchschnitt der letzten ${weeks} vollen Wochen`),
+      h('ul', { class: 'muscles' }, list.map(x => h('li', {},
+        h('span', { class: 'm' }, x.name), h('span', { class: 'n' }, num(x.sets, 1)),
+        h('span', { class: 'bar', 'aria-hidden': 'true' }, h('span', { style: `width:${x.sets / max * 100}%` })),
+        h('span', { class: 'sub' }, x.exercises.map(ex => ex.name).join(', ') || 'Noch keine Übung')))),
+      trained && least.length < 4 && h('p', { style: 'margin-top:12px' }, `Am wenigsten: ${least.join(', ')}`)],
+    open.length > 0 && h('div', { class: 'assigns' }, h('p', {}, 'Noch ohne Muskelgruppe. Tippe zum Zuordnen:'),
+      h('div', { class: 'row', style: 'margin:0' }, open.map(ex => h('button', { type: 'button', class: 'btn', onclick: () => exerciseSheet(ex) }, ex.name)))));
+}
 function overviewView() {
   const dates = trainedSessions().map(s => s.date), known = new Set(dates);
   if (!dates.length) return [h('h1', {}, 'Übersicht'), h('div', { class: 'stack' }, h('p', { class: 'card' }, 'Hake deinen ersten Satz ab oder übernimm deine Notizen unter „Mehr“. Dann siehst du hier deine Wochen und Fortschritte.'), weightCard())];
@@ -960,6 +1017,7 @@ function overviewView() {
               : h('span', { class: cls });
           })]),
           h('span', { class: 'wd' }, 'Σ'), weeks.map(w => h('span', { class: 'sum' }, String(count(w)))))),
+      muscleCard(),
       weightCard(),
       h('section', { class: 'card' }, h('h2', {}, 'Letzte Trainings'),
         h('ul', { class: 'history' }, trainedSessions().slice(-8).reverse().map(s => h('li', {}, h('button', { type: 'button', onclick: () => openDay(s.date) },
@@ -1368,7 +1426,7 @@ function moreView() {
     h('h1', {}, 'Mehr'),
     h('div', { class: 'stack' },
       h('section', { class: 'card' }, h('h2', {}, 'Übungen'),
-        h('p', { class: 'sub' }, 'Antippen, um Name, Notiz und Ziel zu ändern.'),
+        h('p', { class: 'sub' }, 'Antippen, um Name, Notiz, Muskelgruppe und Ziel zu ändern.'),
         state.exercises.map((ex, i) => h('div', { class: 'manage' },
           h('button', { type: 'button', class: 'open', onclick: () => exerciseSheet(ex) }, ex.name),
           h('button', { type: 'button', class: 'icon', disabled: i === 0, 'aria-label': `${ex.name} nach oben`, onclick: () => move(i, -1) }, '↑'),
