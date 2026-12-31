@@ -88,6 +88,7 @@ textarea { min-height: 150px; resize: vertical; }
 .set-actions { margin: 4px 0 -8px 12px; gap: 0; }
 .btn { background: var(--field); border-radius: 4px; min-height: 46px; padding: 6px 16px; font-size: 19px; }
 .btn.primary { background: var(--accent); color: var(--on-accent); }
+.btn.big { min-height: 64px; font-size: 27px; width: 100%; }
 .danger { color: var(--danger); }
 .adder { display: flex; gap: 8px; }
 .adder .text { flex: 1; min-width: 0; }
@@ -145,7 +146,7 @@ dialog label { display: grid; gap: 4px; font-size: 15px; color: var(--ink-2); }
 dialog .text, dialog textarea { background: var(--field); color: var(--ink); font-size: 16px; }
 dialog textarea { min-height: 72px; }
 .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-dialog .pick { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; color: var(--ink); font-size: 16px; }
+dialog .pick, .settings .pick { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; color: var(--ink); font-size: 16px; }
 .pick input { width: 22px; height: 22px; accent-color: var(--accent); flex: none; }
 .error { color: var(--danger); font-size: 15px; }
 .foot { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -156,12 +157,28 @@ nav { position: fixed; inset: auto 0 0; background: var(--surface); border-top: 
 nav div { max-width: 520px; margin: 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); }
 nav button { min-height: 58px; color: var(--ink-2); font-size: 18px; padding: 0; }
 nav button[aria-current=page] { color: var(--accent); box-shadow: inset 0 4px var(--accent); }
+.rest { position: fixed; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom) + 58px); height: 64px; z-index: 1; margin: 0 auto; max-width: 520px; background: var(--field); border-radius: 6px 6px 0 0; display: flex; align-items: center; gap: 4px; padding: 0 12px 0 4px; overflow: hidden; }
+.rest .time { font: 800 30px/1 var(--display); font-stretch: 75%; font-variant-numeric: tabular-nums; min-width: 62px; text-align: center; }
+.rest .pm { width: 48px; height: 100%; font-size: 26px; color: var(--ink-2); }
+.rest.idle .btn { margin-left: auto; background: var(--ink); color: var(--on-ink); }
+.rest .whole { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; font: 800 21px/1 var(--display); font-stretch: 75%; text-transform: uppercase; }
+.rest .whole .time { font-size: 42px; text-align: left; }
+.rest .whole > * { position: relative; }
+.rest .whole .fill { position: absolute; inset: 0; background: var(--wash); transform-origin: left; }
+.rest.run .time { color: var(--accent); }
+.rest.over .fill { display: none; }
+.rest.over { background: var(--accent); color: var(--on-accent); }
+body.with-rest { padding-bottom: calc(env(safe-area-inset-bottom) + 152px); }
+.with-rest .toast { bottom: calc(env(safe-area-inset-bottom) + 136px); }
+#clock { font-variant-numeric: tabular-nums; }
+.history .r { text-align: right; padding: 6px 0; }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom) + 72px); background: var(--ink); color: var(--on-ink); padding: 10px 16px; border-radius: 4px; font-size: 15px; font-weight: 600; width: max-content; max-width: calc(100vw - 32px); z-index: 2; }
 </style>
 </head>
 <body>
 <main id="app"></main>
 <nav aria-label="Bereiche"><div id="tabs"></div></nav>
+<div class="rest" id="rest" role="group" aria-label="Satzpause" hidden></div>
 <div class="toast" id="toast" role="status" hidden></div>
 
 <script>
@@ -190,7 +207,8 @@ function initialState() {
       newExercise('Butterfly', { start: [{ kg: 58, reps: 12 }, { kg: 58, reps: 9 }] }),
     ],
     plans: [], // { id, name, exIds }
-    sessions: [], // { date, planId, entries: [{ exId, sets: [{ kg, reps, done }] }] }
+    sessions: [], // { date, planId, ms: Dauer, body: Körpergewicht, entries: [{ exId, sets: [{ kg, reps, done }] }] }
+    // active: { date, start, last, planId, rest: Ende der Pause } solange ein Training läuft
   };
 }
 const amount = n => Number.isFinite(n) && n >= 0;
@@ -205,9 +223,16 @@ function isValidState(s) {
       && x.entries.every(e => e && typeof e.exId === 'string' && Array.isArray(e.sets) && e.sets.length && e.sets.every(goodSet)))
     && (s.plans === undefined || (Array.isArray(s.plans) && s.plans.every(p => p && typeof p.id === 'string' && typeof p.name === 'string' && Array.isArray(p.exIds))));
 }
+const goodBody = n => Number.isFinite(n) && n >= 30 && n <= 300;
 // Ergänzt Felder, die ältere Daten und Backups noch nicht haben.
 function upgrade(s) {
   s.plans ??= [];
+  s.rest = { len: 90, auto: true, sound: true, ...(s.rest && typeof s.rest === 'object' ? s.rest : {}) }; // Pause in Sekunden
+  if (!(Number.isFinite(s.rest.len) && s.rest.len >= 15 && s.rest.len <= 600)) s.rest.len = 90;
+  if (!goodBody(s.body)) delete s.body; // Körpergewicht in kg
+  if (!(s.active && /^\d{4}-\d{2}-\d{2}$/.test(s.active.date) && Number.isFinite(s.active.start) && Number.isFinite(s.active.last))) delete s.active;
+  for (const x of s.sessions) { if (!(Number.isFinite(x.ms) && x.ms > 0)) delete x.ms; if (!goodBody(x.body)) delete x.body; }
+  delete s.lastEdit; // bis Version 4
   if (!s.seeded) { // einmalig, damit gelöschte Übungen nicht wiederkommen
     for (const name of MY_EXERCISES) if (!s.exercises.some(e => e.name.trim().toLowerCase() === name.toLowerCase()))
       s.exercises.push(newExercise(name, name === 'Laufband' ? { type: 'cardio' } : {}));
@@ -291,15 +316,12 @@ function putEntry(date, entry, planId = null) {
 }
 
 /* ---------- Oberfläche ---------- */
-const view = { tab: 'training', date: today(), plan: null, exId: null, metric: 'kraft', importText: '' };
-// Laufendes Training: bleibt auch nach Mitternacht offen, solange der letzte Eintrag keine 3 Stunden her ist. Sonst heute.
+const view = { tab: 'training', open: false, date: today(), plan: null, exId: null, metric: 'kraft', importText: '' };
+// Ein laufendes Training behält seinen Tag auch nach Mitternacht. Ohne Eingabe endet es nach 3 Stunden von selbst.
 const WORKOUT_GAP = 3 * 60 * 60 * 1000;
-function workoutDate() {
-  const l = state.lastEdit, age = l ? Date.now() - l.at : NaN;
-  return l && age >= 0 && age < WORKOUT_GAP && l.date <= today() ? l.date : today();
-}
-function markEdit(date) { if (date === today() || date === workoutDate()) state.lastEdit = { date, at: Date.now() }; }
-view.date = workoutDate();
+const workoutDate = () => state.active?.date ?? today();
+function markEdit(date) { if (state.active?.date === date) state.active.last = Date.now(); }
+function toWorkout() { view.date = workoutDate(); view.open = !!state.active; }
 const app = document.getElementById('app');
 
 function h(tag, props = {}, ...kids) {
@@ -327,12 +349,14 @@ function toast(msg) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 3500);
 }
 const TABS = { training: 'Training', uebersicht: 'Übersicht', verlauf: 'Verlauf', mehr: 'Mehr' };
+function openDay(iso) { view.date = iso; view.open = true; go('training'); }
 function go(tab) { view.tab = tab; render(); scrollTo(0, 0); }
 function render() {
   document.getElementById('tabs').replaceChildren(...Object.entries(TABS).map(([id, label]) =>
-    h('button', { type: 'button', 'aria-current': view.tab === id ? 'page' : null, onclick: () => { if (id === 'training') view.date = workoutDate(); go(id); } }, label)));
-  app.replaceChildren(...{ training: trainingView, uebersicht: overviewView, verlauf: historyView, mehr: moreView }[view.tab]());
+    h('button', { type: 'button', 'aria-current': view.tab === id ? 'page' : null, onclick: () => { if (id === 'training') toWorkout(); go(id); } }, label)));
+  app.replaceChildren(...{ training: view.open ? trainingView : startView, uebersicht: overviewView, verlauf: historyView, mehr: moreView }[view.tab]());
   if (view.tab === 'verlauf') drawChart();
+  tick();
 }
 
 /* ---------- Training ---------- */
@@ -344,6 +368,7 @@ function planFor(date) {
   if (view.plan && view.plan.date === date) return planById(view.plan.id);
   const s = sessionOf(date);
   if (s) return planById(s.planId);
+  if (state.active?.date === date) return planById(state.active.planId);
   const i = state.plans.findIndex(p => p.id === trainedSessions().filter(x => x.date < date).pop()?.planId);
   return i < 0 ? null : state.plans[(i + 1) % state.plans.length];
 }
@@ -388,41 +413,230 @@ function barbell(shares) {
   return el;
 }
 
+function planChips(date) {
+  if (!state.plans.length) return '';
+  const plan = planFor(date);
+  const chip = (label, id) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String((plan?.id ?? null) === id), onclick: () => {
+    view.plan = { date, id };
+    const s = sessionOf(date);
+    if (s) s.planId = id;
+    if (state.active?.date === date) state.active.planId = id;
+    save(); render();
+  } }, label);
+  return h('div', { class: 'chips', role: 'group', 'aria-label': 'Trainingsplan' }, chip('Alle', null), state.plans.map(p => chip(p.name, p.id)));
+}
+const setsOf = (ex, date) => (entryOf(date, ex.id) || draftFor(ex, date)).sets;
+const shareDone = sets => sets.filter(s => s.done).length / sets.length;
+
+/* ---------- Dauer und Kalorien ---------- */
+// Grobe Schätzung: MET × Körpergewicht × Stunden. Krafttraining mit 8 bis 15 Wiederholungen zählt 3,5 MET, Pausen eingerechnet.
+// Laufband nach den ACSM-Formeln für Gehen und (ab 7 km/h) Laufen ohne Steigung.
+function kcalOf(s) {
+  const body = s.body ?? state.body, sets = s.entries.flatMap(doneSets), cardio = sets.filter(x => x.min !== undefined);
+  if (!body || !sets.length || (!s.ms && cardio.length < sets.length)) return null;
+  const run = cardio.reduce((a, x) => {
+    const speed = x.min && x.km ? x.km / x.min * 60 : 0, perMin = speed * 1000 / 60;
+    return a + x.min / 60 * (speed ? ((speed >= 7 ? 0.2 : 0.1) * perMin + 3.5) / 3.5 : 3.5);
+  }, 0);
+  const lift = Math.max(0, (s.ms || 0) / 3600000 - total(cardio, 'min') / 60);
+  return Math.round(body * (run + lift * 3.5) / 10) * 10;
+}
+const minutes = ms => Math.max(1, Math.round(ms / 60000));
+function summaryOf(s) {
+  const sets = s.entries.flatMap(doneSets), moved = sets.reduce((a, x) => a + (x.kg || 0) * (x.reps || 0), 0), kcal = kcalOf(s);
+  return [s.ms && `${minutes(s.ms)} Min.`, `${sets.length} ${sets.length === 1 ? 'Satz' : 'Sätze'}`, moved && `${num(moved, 0)} kg bewegt`, kcal && `ca. ${num(kcal)} kcal`].filter(Boolean).map(x => x.replace(/ /g, '\u00a0')).join(' · ');
+}
+const readNumber = input => { const x = input.value.trim().replace(',', '.'); return /^\d+(\.\d+)?$/.test(x) ? Number(x) : NaN; };
+// Dauer eintragen, beim laufenden Training zugleich das Ende.
+function durationSheet(date, finish) {
+  const s = sessionOf(date), a = state.active, now = Date.now();
+  // Liegt der letzte Satz länger zurück, wurde das Beenden wohl vergessen.
+  const late = finish && now - a.last > 15 * 60000, end = late ? a.last : now;
+  const ms = (s.ms || 0) + (finish ? Math.max(0, end - a.start) : 0);
+  const min = h('input', { class: 'text', inputmode: 'numeric', value: ms ? String(minutes(ms)) : '', oninput: () => show() });
+  const body = h('input', { class: 'text', inputmode: 'decimal', value: state.body ? kgText(state.body) : '', placeholder: 'z. B. 80', oninput: () => show() });
+  const line = h('p', { role: 'status' });
+  const show = () => { const m = readNumber(min), b = readNumber(body); line.textContent = summaryOf({ ...s, ms: m > 0 ? m * 60000 : 0, body: goodBody(b) ? b : undefined }); };
+  show();
+  const open = finish ? exercisesFor(date).flatMap(ex => setsOf(ex, date)).filter(x => !x.done).length : 0;
+  sheet(finish ? 'Training beenden' : 'Dauer ändern', [
+    open > 0 && h('p', { class: 'sub' }, open === 1 ? 'Ein Satz ist noch offen.' : `${open} Sätze sind noch offen.`),
+    late && h('p', { class: 'sub' }, `Dein letzter Satz ist ${minutes(now - a.last)} Minuten her. Die Dauer ist deshalb nur bis dahin gerechnet.`),
+    h('label', {}, 'Dauer in Minuten', min),
+    h('label', {}, 'Körpergewicht in kg (freiwillig, für die Kalorien)', body), line,
+  ].filter(Boolean), () => {
+    const m = readNumber(min), b = readNumber(body);
+    if (!(m >= 1 && m <= 600)) return 'Die Dauer muss zwischen 1 und 600 Minuten liegen.';
+    if (body.value.trim() && !goodBody(b)) return 'Das Körpergewicht muss zwischen 30 und 300 kg liegen.';
+    const before = JSON.stringify(state), x = sessionOf(date);
+    x.ms = Math.round(m) === minutes(ms || 1) && ms ? ms : m * 60000;
+    if (goodBody(b)) { x.body = b; if (finish || !state.body) state.body = b; } else delete x.body;
+    if (finish) delete state.active;
+    if (!save()) { state = JSON.parse(before); return 'Speichern fehlgeschlagen, es wurde nichts geändert.'; }
+    if (finish) { endRest(); toWorkout(); setTimeout(() => { scrollTo(0, 0); toast('Training gespeichert. Stark!'); }); }
+  }, null, finish ? { yes: 'Beenden', no: 'Weiter trainieren' } : {});
+}
+function startWorkout() {
+  const now = Date.now();
+  state.active = { date: today(), start: now, last: now, planId: planFor(today())?.id ?? null };
+  save(); toWorkout(); go('training');
+}
+function finishWorkout() {
+  const s = sessionOf(state.active.date);
+  if (s && anyDone(s)) return durationSheet(s.date, true);
+  if (!confirm('Du hast noch keinen Satz abgehakt. Training abbrechen?')) return;
+  delete state.active; endRest(); save(); toWorkout(); go('training');
+}
+// Vergessenes Training: endet mit dem letzten Satz.
+function closeForgotten() {
+  const a = state.active;
+  if (!a || Date.now() - Math.max(a.start, a.last) < WORKOUT_GAP) return false;
+  const s = sessionOf(a.date), done = s && anyDone(s);
+  if (done && a.last > a.start) { s.ms = (s.ms || 0) + a.last - a.start; if (state.body) s.body = state.body; }
+  delete state.active; save();
+  if (done) toast(`Training vom ${fmtDate(a.date)} automatisch beendet, gerechnet bis zum letzten Satz.`);
+  return true;
+}
+
+/* ---------- Satzpause ---------- */
+const clockText = ms => { const s = Math.max(0, Math.floor(ms / 1000)), m = Math.floor(s / 60), p = n => String(n).padStart(2, '0'); return m >= 60 ? `${Math.floor(m / 60)}:${p(m % 60)}:${p(s % 60)}` : `${m}:${p(s % 60)}`; };
+const restBox = document.getElementById('rest');
+let audio = null, wakeLock = null, restMode = '', rang = 0;
+// Muss beim Antippen laufen, sonst lässt iOS später keinen Ton zu.
+function unlockSound() {
+  if (!state.rest.sound) return;
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = 'ambient'; // Musik läuft weiter
+    audio ??= new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state !== 'running') audio.resume().catch(() => {});
+  } catch {}
+}
+function ring() {
+  navigator.vibrate?.([200, 100, 200]);
+  if (!state.rest.sound || audio?.state !== 'running') return;
+  [0, 0.25, 0.5].forEach((d, i) => {
+    const o = audio.createOscillator(), g = audio.createGain(), at = audio.currentTime + d;
+    o.frequency.value = i === 2 ? 1175 : 880;
+    g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(0.5, at + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, at + 0.2);
+    o.connect(g).connect(audio.destination); o.start(at); o.stop(at + 0.22);
+  });
+}
+// Hält während der Pause den Bildschirm an, weil bei gesperrtem iPhone kein Ton kommt.
+async function keepAwake() {
+  if (!state.active?.rest || wakeLock || document.hidden) return;
+  try {
+    const lock = await navigator.wakeLock?.request('screen');
+    if (!lock) return;
+    if (!state.active?.rest || wakeLock) return void lock.release();
+    wakeLock = lock; lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+  } catch {}
+}
+function startRest() {
+  if (!state.active) return;
+  unlockSound();
+  state.active.rest = Date.now() + state.rest.len * 1000;
+  save(); tick(); keepAwake();
+}
+function endRest() {
+  if (state.active?.rest) { delete state.active.rest; save(); }
+  const lock = wakeLock; wakeLock = null; lock?.release().catch(() => {});
+  tick();
+}
+function restAfterSet(ex, done) {
+  if (state.active?.date !== view.date) return;
+  const more = exercisesFor(view.date).some(x => setsOf(x, view.date).some(s => !s.done));
+  if (!done || !more) { if (state.active.rest) endRest(); return; }
+  if (state.rest.auto && !isCardio(ex)) startRest();
+}
+// Aktualisiert Trainingsuhr und Pausenleiste
+function tick() {
+  const a = state.active, clock = document.getElementById('clock');
+  if (a && clock) clock.textContent = clockText(Date.now() - a.start);
+  let left = a?.rest ? a.rest - Date.now() : 0;
+  if (a?.rest && left < -10 * 60000) return endRest(); // längst vergessen
+  if (left > state.rest.len * 1000) left = state.rest.len * 1000;
+  const show = !!a && (!!a.rest || (view.tab === 'training' && view.open && view.date === a.date));
+  const mode = !show ? 'off' : !a.rest ? 'idle' : left > 0 ? 'run' : 'over';
+  if (a?.rest && left <= 0 && rang !== a.rest) { rang = a.rest; if (left > -3000) ring(); }
+  if (mode !== restMode) {
+    restMode = mode;
+    restBox.hidden = mode === 'off'; restBox.className = `rest ${mode}`;
+    document.body.classList.toggle('with-rest', mode !== 'off');
+    const len = d => () => { state.rest.len = Math.max(15, Math.min(600, state.rest.len + d)); save(); tick(); };
+    restBox.replaceChildren(...mode === 'off' ? [] : mode === 'idle' ? [
+      h('button', { type: 'button', class: 'pm', 'aria-label': 'Pause 15 Sekunden kürzer', onclick: len(-15) }, '−'), h('span', { class: 'time' }),
+      h('button', { type: 'button', class: 'pm', 'aria-label': 'Pause 15 Sekunden länger', onclick: len(15) }, '+'),
+      h('button', { type: 'button', class: 'btn', onclick: startRest }, 'Pause starten'),
+    ] : [h('button', { type: 'button', class: 'whole', onclick: endRest }, h('span', { class: 'fill' }), h('span', { class: 'time' }), h('span', { class: 'what' }, mode === 'run' ? 'Pause beenden' : 'Nächster Satz!'))]);
+  }
+  if (mode === 'off') return;
+  restBox.querySelector('.time').textContent = mode === 'idle' ? clockText(state.rest.len * 1000) : mode === 'run' ? clockText(Math.ceil(left / 1000) * 1000) : `+${clockText(-left)}`;
+  if (mode === 'run') restBox.querySelector('.fill').style.transform = `scaleX(${left / (state.rest.len * 1000)})`;
+}
+
+/* ---------- Trainingsstart ---------- */
+function notices() {
+  const iphoneBrowser = /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone;
+  return [
+    damagedCopies().length > 0 && h('div', { class: 'notice' },
+      h('p', {}, 'Ein Teil der gespeicherten Daten war beschädigt. Alles Lesbare ist wieder da, das Original liegt als Kopie auf dem Gerät. Prüfe deine Trainings und lade sonst ein Backup unter „Mehr“.'),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn', onclick: () => shareFile(`training-defekt-${today()}.txt`, 'text/plain', damagedCopies().map(k => localStorage.getItem(k)).join('\n\n')) }, 'Kopie sichern'),
+        h('button', { type: 'button', class: 'btn', onclick: () => { if (confirm('Kopie der beschädigten Daten endgültig löschen?')) { damagedCopies().forEach(k => localStorage.removeItem(k)); render(); } } }, 'Kopie löschen'))),
+    iphoneBrowser && h('p', { class: 'notice' }, 'Tippe in Safari auf „Teilen“ und dann auf „Zum Home-Bildschirm“. Trage erst danach Daten ein, denn die App auf dem Home-Bildschirm speichert getrennt von Safari.'),
+  ];
+}
+function startView() {
+  const date = today(), s = sessionOf(date), trained = s && anyDone(s), sessions = trainedSessions();
+  const last = sessions.filter(x => x.date < date).pop(), monday = isoOf(mondayOf(new Date()));
+  const week = sessions.filter(x => x.date >= monday).length, streak = weekStreak(sessions.map(x => x.date));
+  const tile = (value, label) => h('div', { class: 'card' }, h('p', { class: 'figure' }, String(value)), h('p', { class: 'sub' }, label));
+  const session = (title, x) => h('section', { class: 'card' }, h('div', { class: 'head' }, h('h2', {}, title),
+    h('button', { type: 'button', class: 'link', onclick: () => openDay(x.date) }, 'Ansehen')), h('p', {}, summaryOf(x)));
+  return [
+    h('h1', {}, 'Training'),
+    h('p', { class: 'sub' }, fmtDate(date, { weekday: 'long', day: 'numeric', month: 'long' })),
+    h('div', {}, barbell(exercisesFor(date).map(ex => shareDone(setsOf(ex, date))))),
+    planChips(date),
+    h('div', { class: 'stack' },
+      h('button', { type: 'button', class: 'btn primary big', onclick: startWorkout }, trained ? 'Training fortsetzen' : 'Training starten'),
+      notices(),
+      trained && session('Heute geschafft', s),
+      last && session(`Zuletzt am ${fmtDate(last.date, { day: '2-digit', month: '2-digit' })}`, last),
+      sessions.length > 0 && h('div', { class: 'tiles two' }, tile(week, week === 1 ? 'Training diese Woche' : 'Trainings diese Woche'), tile(streak, streak === 1 ? 'Woche in Folge' : 'Wochen in Folge')),
+      h('button', { type: 'button', class: 'link', onclick: () => openDay(date) }, 'Ohne Zeitmessung eintragen oder nachtragen')),
+  ];
+}
+
 function trainingView() {
-  const list = exercisesFor(view.date), plan = planFor(view.date);
+  const date = view.date, running = state.active?.date === date, list = exercisesFor(date), plan = planFor(date);
   const progress = h('p', { class: 'sub', role: 'status' });
   let bar = barbell([]);
   const updateProgress = () => {
-    const per = list.map(ex => (entryOf(view.date, ex.id) || draftFor(ex, view.date)).sets);
+    const per = list.map(ex => setsOf(ex, date));
     const all = per.flat(), done = all.filter(s => s.done).length;
     progress.textContent = !all.length ? 'Noch keine Übungen' : done === all.length ? `Alle ${done} Sätze geschafft. Starkes Training!` : `${done} von ${all.length} Sätzen erledigt`;
-    const next = barbell(per.map(sets => sets.filter(s => s.done).length / sets.length));
+    const next = barbell(per.map(shareDone));
     bar.replaceWith(next); bar = next;
   };
   const name = h('input', { class: 'text', placeholder: 'Neue Übung', 'aria-label': 'Name der neuen Übung', maxlength: 60, enterkeyhint: 'done' });
-  const iphoneBrowser = /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone;
-  const chip = (label, id) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String((plan?.id ?? null) === id), onclick: () => {
-    view.plan = { date: view.date, id };
-    const s = sessionOf(view.date);
-    if (s) { s.planId = id; save(); }
-    render();
-  } }, label);
+  const leave = () => { toWorkout(); go('training'); };
+  const s = sessionOf(date);
   const nodes = [
-    h('div', { class: 'top' },
-      h('h1', {}, view.date === today() ? 'Heute' : fmtDate(view.date, { weekday: 'long' })),
-      h('input', { type: 'date', value: view.date, max: today(), 'aria-label': 'Trainingsdatum',
-        onchange: e => { view.date = e.target.value && e.target.value <= today() ? e.target.value : today(); render(); } })),
-    h('div', {}, bar), progress,
-    state.plans.length ? h('div', { class: 'chips', role: 'group', 'aria-label': 'Trainingsplan' }, chip('Alle', null), state.plans.map(p => chip(p.name, p.id))) : '',
+    running
+      ? h('div', { class: 'top' }, h('h1', { id: 'clock', 'aria-label': 'Trainingsdauer', role: 'timer' }, '0:00'), h('button', { type: 'button', class: 'btn', onclick: finishWorkout }, 'Beenden'))
+      : h('div', { class: 'top' },
+        h('h1', {}, date === today() ? 'Heute' : fmtDate(date, { weekday: 'long' })),
+        h('input', { type: 'date', value: date, max: today(), 'aria-label': 'Trainingsdatum',
+          onchange: e => { view.date = e.target.value && e.target.value <= today() ? e.target.value : today(); render(); } })),
+    h('div', {}, bar), progress, planChips(date),
     h('div', { class: 'stack' },
-      view.date !== today() && h('div', { class: 'notice' }, h('p', {}, `Du bearbeitest das Training vom ${fmtDate(view.date)}.`),
-        h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: () => { view.date = today(); go('training'); } }, 'Zu heute'))),
-      damagedCopies().length > 0 && h('div', { class: 'notice' },
-        h('p', {}, 'Ein Teil der gespeicherten Daten war beschädigt. Alles Lesbare ist wieder da, das Original liegt als Kopie auf dem Gerät. Prüfe deine Trainings und lade sonst ein Backup unter „Mehr“.'),
-        h('div', { class: 'row' },
-          h('button', { type: 'button', class: 'btn', onclick: () => shareFile(`training-defekt-${today()}.txt`, 'text/plain', damagedCopies().map(k => localStorage.getItem(k)).join('\n\n')) }, 'Kopie sichern'),
-          h('button', { type: 'button', class: 'btn', onclick: () => { if (confirm('Kopie der beschädigten Daten endgültig löschen?')) { damagedCopies().forEach(k => localStorage.removeItem(k)); render(); } } }, 'Kopie löschen'))),
-      iphoneBrowser && h('p', { class: 'notice' }, 'Tippe in Safari auf „Teilen“ und dann auf „Zum Home-Bildschirm“. Trage erst danach Daten ein, denn die App auf dem Home-Bildschirm speichert getrennt von Safari.'),
+      !running && h('div', { class: 'notice' }, h('p', {}, `Du bearbeitest das Training vom ${fmtDate(date)}.${s?.ms ? ` Dauer: ${minutes(s.ms)} Minuten.` : ''}`),
+        h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: leave }, state.active ? 'Zum laufenden Training' : 'Fertig'),
+          h('button', { type: 'button', class: 'btn', onclick: () => {
+            const x = sessionOf(date);
+            if (x && anyDone(x)) durationSheet(date, false); else toast('Hake zuerst einen Satz ab.');
+          } }, s?.ms ? 'Dauer ändern' : 'Dauer eintragen'))),
       plan && !list.length && h('p', { class: 'notice' }, `${plan.name} enthält noch keine Übungen. Du kannst sie unter „Mehr“ auswählen.`),
       list.map(ex => exerciseCard(ex, updateProgress)),
       h('form', { class: 'adder', onsubmit: e => {
@@ -432,7 +646,8 @@ function trainingView() {
         if (findExercise(n)) return toast(`„${n}“ gibt es schon.`);
         const ex = newExercise(n);
         state.exercises.push(ex); plan?.exIds.push(ex.id); save(); render();
-      } }, name, h('button', { class: 'btn', type: 'submit' }, 'Hinzufügen'))),
+      } }, name, h('button', { class: 'btn', type: 'submit' }, 'Hinzufügen')),
+      h('button', { type: 'button', class: 'btn primary big', onclick: running ? finishWorkout : leave }, running ? 'Training beenden' : 'Fertig')),
   ];
   updateProgress();
   return nodes;
@@ -492,7 +707,7 @@ function exerciseCard(ex, onProgress) {
       const check = h('button', { type: 'button', class: 'check', 'aria-label': cardio ? 'Erledigt' : `Satz ${i + 1} erledigt`,
         onclick: () => {
           s.done = !s.done; linked = { i: -1, sets: [] };
-          const ok = commit(); sync();
+          const ok = commit(); sync(); restAfterSet(ex, s.done);
           const record = recordFor(ex.id, date, entry.sets, i);
           if (ok && record) toast(`★ ${ex.name}: ${record}`);
         } }, icon);
@@ -611,9 +826,8 @@ function deleteSheet() {
     if (!n) return 'Wähle mindestens ein Training aus.';
     if (!confirm(n === 1 ? `Training vom ${fmtDate(gone[0].date)} löschen?` : `${n} Trainings löschen?`)) return false;
     state.sessions = state.sessions.filter(s => !gone.includes(s));
-    if (dates.includes(state.lastEdit?.date)) delete state.lastEdit;
     if (!save()) { state = JSON.parse(before); return 'Löschen fehlgeschlagen, es wurde nichts geändert.'; }
-    if (dates.includes(view.date)) view.date = workoutDate();
+    if (dates.includes(view.date)) toWorkout();
     // Selbst angelegte oder eingelesene Übungen, die dadurch leer geworden sind
     const own = [...MY_EXERCISES, 'Schulterpresse', 'Butterfly'].map(x => x.toLowerCase());
     const empty = state.exercises.filter(ex => !own.includes(ex.name.trim().toLowerCase())
@@ -697,10 +911,13 @@ function overviewView() {
           ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].flatMap((wd, d) => [h('span', { class: 'wd' }, wd), ...weeks.map(week => {
             const iso = week[d], cls = `day${iso > now ? ' future' : ''}${iso === now ? ' now' : ''}`;
             return known.has(iso)
-              ? h('button', { type: 'button', class: cls + ' hit', 'aria-label': `Training am ${fmtDate(iso)}`, title: fmtDate(iso), onclick: () => { view.date = iso; go('training'); } })
+              ? h('button', { type: 'button', class: cls + ' hit', 'aria-label': `Training am ${fmtDate(iso)}`, title: fmtDate(iso), onclick: () => openDay(iso) })
               : h('span', { class: cls });
           })]),
           h('span', { class: 'wd' }, 'Σ'), weeks.map(w => h('span', { class: 'sum' }, String(count(w)))))),
+      h('section', { class: 'card' }, h('h2', {}, 'Letzte Trainings'),
+        h('ul', { class: 'history' }, trainedSessions().slice(-8).reverse().map(s => h('li', {}, h('button', { type: 'button', onclick: () => openDay(s.date) },
+          h('span', { class: 'd' }, fmtDate(s.date, { day: '2-digit', month: '2-digit' })), h('span', { class: 'r' }, summaryOf(s))))))),
       h('section', { class: 'card' }, h('h2', {}, 'Stärkste Fortschritte'),
         h('p', { class: 'sub' }, 'Geschätztes Maximalgewicht, vom ersten zum besten Training der letzten 8 Wochen'),
         up.length ? h('ul', { class: 'rank' }, up.map(x => h('li', {},
@@ -777,7 +994,7 @@ function historyView() {
             h('h2', {}, 'Alle Trainings'),
             h('p', { class: 'sub' }, `${isCardio(ex) ? 'Dauer und Strecke' : 'Kg/Wiederholungen je Satz'}. Zum Bearbeiten antippen.`),
             h('ul', { class: 'history' }, [...hist].reverse().map(x => h('li', {},
-              h('button', { type: 'button', onclick: () => { view.date = x.date; go('training'); } },
+              h('button', { type: 'button', onclick: () => openDay(x.date) },
                 h('span', { class: 'd' }, fmtDate(x.date)), h('span', {}, doneSets(x.entry).map(setText).join(' · ')))))))]
         : h('p', { class: 'card' }, `Für ${ex.name} ist noch nichts abgehakt.`)),
   ];
@@ -1033,10 +1250,10 @@ async function shareFile(name, type, content) {
 }
 function csv() {
   const q = s => `"${s.replace(/"/g, '""')}"`;
-  const lines = ['Datum;Übung;Satz;Kg;Wiederholungen;Minuten;Kilometer'];
+  const lines = ['Datum;Übung;Satz;Kg;Wiederholungen;Minuten;Kilometer;Trainingsdauer (Min.);Kalorien (geschätzt)'];
   for (const s of [...state.sessions].sort((a, b) => a.date < b.date ? -1 : 1)) for (const e of s.entries) {
     const ex = state.exercises.find(x => x.id === e.exId);
-    if (ex) doneSets(e).forEach((x, i) => lines.push([fmtDate(s.date), q(ex.name), i + 1, ...(x.min !== undefined ? ['', '', kgText(x.min), kgText(x.km)] : [kgText(x.kg), x.reps, '', ''])].join(';')));
+    if (ex) doneSets(e).forEach((x, i) => lines.push([fmtDate(s.date), q(ex.name), i + 1, ...(x.min !== undefined ? ['', '', kgText(x.min), kgText(x.km)] : [kgText(x.kg), x.reps, '', '']), s.ms ? minutes(s.ms) : '', kcalOf(s) ?? ''].join(';')));
   }
   return '\ufeff' + lines.join('\r\n');
 }
@@ -1092,9 +1309,9 @@ function moreView() {
     if (!isValidState(s)) return toast('Diese Datei ist kein gültiges Backup.');
     if (!confirm(`Backup mit ${s.sessions.length} Trainings laden? Alle Daten in der App werden ersetzt.`)) return;
     const before = state;
-    state = upgrade(s); delete state.lastEdit;
+    state = upgrade(s); delete state.active;
     if (!save()) { state = before; return; }
-    view.plan = null; view.exId = null; view.date = today(); render(); toast('Backup geladen.');
+    view.plan = null; view.exId = null; toWorkout(); render(); toast('Backup geladen.');
   } });
   return [
     h('h1', {}, 'Mehr'),
@@ -1105,6 +1322,17 @@ function moreView() {
           h('button', { type: 'button', class: 'open', onclick: () => exerciseSheet(ex) }, ex.name),
           h('button', { type: 'button', class: 'icon', disabled: i === 0, 'aria-label': `${ex.name} nach oben`, onclick: () => move(i, -1) }, '↑'),
           h('button', { type: 'button', class: 'icon', disabled: i === state.exercises.length - 1, 'aria-label': `${ex.name} nach unten`, onclick: () => move(i, 1) }, '↓')))),
+      h('section', { class: 'card settings' }, h('h2', {}, 'Pause und Kalorien'),
+        [['auto', 'Pause nach jedem abgehakten Satz starten'], ['sound', 'Ton am Ende der Pause']].map(([key, label]) => h('label', { class: 'pick' },
+          h('input', { type: 'checkbox', checked: !!state.rest[key], onchange: e => { state.rest[key] = e.target.checked; save(); } }), label)),
+        h('label', { class: 'assign' }, 'Körpergewicht in kg', h('input', { class: 'text', inputmode: 'decimal', placeholder: 'z. B. 80', value: state.body ? kgText(state.body) : '', onchange: e => {
+          const n = readNumber(e.target);
+          if (!e.target.value.trim()) delete state.body;
+          else if (goodBody(n)) state.body = n;
+          else { toast('Das Körpergewicht muss zwischen 30 und 300 kg liegen.'); e.target.value = state.body ? kgText(state.body) : ''; return; }
+          save();
+        } })),
+        h('p', { class: 'sub' }, 'Kalorien sind eine grobe Schätzung aus Dauer und Körpergewicht, beim Laufband auch aus dem Tempo.')),
       h('section', { class: 'card' }, h('h2', {}, 'Trainingspläne'),
         h('p', { class: 'sub' }, 'Teile Übungen auf Tage auf. Die App schlägt dann immer den nächsten Tag vor. Ohne Plan siehst du alle Übungen.'),
         state.plans.map(p => h('div', { class: 'manage' }, h('button', { type: 'button', class: 'open', style: 'grid-column:1/-1', onclick: () => planSheet(p) },
@@ -1136,14 +1364,21 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); return; }
   const changed = pullChanges(), newDay = today() !== knownToday, longAway = Date.now() - hiddenAt > WORKOUT_GAP;
   knownToday = today();
-  if (newDay || longAway) view.date = workoutDate();
-  if (changed || newDay || longAway) render();
+  const closed = closeForgotten();
+  if (newDay || longAway || closed) toWorkout();
+  if (changed || newDay || longAway || closed) render(); else tick();
+  keepAwake();
 });
 addEventListener('storage', e => { if ((e.key === KEY || e.key === null) && pullChanges()) render(); });
 let lastWidth = innerWidth;
 addEventListener('resize', () => { if (innerWidth !== lastWidth) { lastWidth = innerWidth; drawChart(); } });
+closeForgotten();
+toWorkout();
 save();
 render();
+setInterval(tick, 250);
+document.addEventListener('click', () => { if (state.active) unlockSound(); }); // nach Neuladen oder Unterbrechung
+keepAwake();
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>
